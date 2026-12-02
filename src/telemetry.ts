@@ -21,8 +21,8 @@ const MAX_QUEUE = 100;
 export type TelemetryEvent =
   /** The extension started in a signed-in editor. `editor`: the host app name (Visual Studio Code, Cursor, …); `repos`: 0, 1, 2-5 or 6+. */
   | { type: 'celiador/remoteActive'; payload: { editor: string; repos: string } }
-  /** Sign-in completed. `method`: password, link (GitHub or magic link). */
-  | { type: 'celiador/signedIn'; payload: { method: 'password' | 'link' } }
+  /** Sign-in completed. `method`: password, code (emailed code), link (GitHub or magic link). */
+  | { type: 'celiador/signedIn'; payload: { method: 'password' | 'code' | 'link' } }
   /** A run was started from the phone. `seeded`: a first prompt came with it; `nested`: the repo is inside an open folder rather than one. */
   | { type: 'celiador/phoneRun'; payload: { seeded: 'true' | 'false'; nested: 'true' | 'false' } }
   /** A run was started from the command palette. */
