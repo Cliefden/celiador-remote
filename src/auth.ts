@@ -44,9 +44,23 @@ interface PkceState {
   expiresAt: number;
 }
 
+/** Which sign-in routes the server offers (`/api/config` → `signIn`); a missing flag means offered. */
+interface SignInMethods {
+  password?: boolean;
+  magicLink?: boolean;
+  github?: boolean;
+}
+
+/** A GoTrue error answer, with its HTTP status and (newer GoTrue) machine-readable code. */
+class GoTrueError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string) {
+    super(message);
+  }
+}
+
 export class Auth {
   private cached: Session | null | undefined;
-  private supaConfig: { base: string; anonKey: string } | undefined;
+  private supaConfig: { base: string; anonKey: string; signIn?: SignInMethods } | undefined;
   private readonly onChange = new vscode.EventEmitter<void>();
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   /** Fires whenever the signed-in state changes (sign in/out/refresh). */
@@ -59,7 +73,7 @@ export class Auth {
   }
 
   /** Resolve the Supabase base URL + anon key (setting override → /api/config). */
-  private async supa(): Promise<{ base: string; anonKey: string }> {
+  private async supa(): Promise<{ base: string; anonKey: string; signIn?: SignInMethods }> {
     if (this.supaConfig) {return this.supaConfig;}
     const override = getRestrictedSetting<string>('supabaseUrl', '');
     let cfg: any = {};
@@ -70,8 +84,32 @@ export class Auth {
       /* fall back to daemon URL */
     }
     const base = (override || cfg.supabaseUrl || this.daemonUrl()).replace(/\/+$/, '');
-    this.supaConfig = { base, anonKey: cfg.supabaseAnonKey || '' };
+    const signIn = cfg.signIn && typeof cfg.signIn === 'object' ? cfg.signIn as SignInMethods : undefined;
+    this.supaConfig = { base, anonKey: cfg.supabaseAnonKey || '', signIn };
     return this.supaConfig;
+  }
+
+  /**
+   * The sign-in routes this server actually offers, so the form never shows a
+   * dead button (GitHub is off unless the environment has an OAuth app). Prefers
+   * the daemon's `signIn` flags, then GoTrue's public settings. Unknown means offered.
+   */
+  async signInMethods(): Promise<{ password: boolean; magicLink: boolean; github: boolean }> {
+    const { base, anonKey, signIn } = await this.supa();
+    if (signIn) {
+      return { password: signIn.password !== false, magicLink: signIn.magicLink !== false, github: signIn.github !== false };
+    }
+    try {
+      const res = await fetch(`${base}/auth/v1/settings`, { headers: { apikey: anonKey, Accept: 'application/json' } });
+      if (res.ok) {
+        const settings: any = await res.json();
+        const email = settings?.external?.email !== false;
+        return { password: email, magicLink: email, github: settings?.external?.github === true };
+      }
+    } catch {
+      /* unreachable → offer everything */
+    }
+    return { password: true, magicLink: true, github: true };
   }
 
   private async gotrue(pathAndQuery: string, body: unknown): Promise<any> {
@@ -83,7 +121,11 @@ export class Auth {
     });
     const data: any = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data?.error_description || data?.msg || data?.error || `HTTP ${res.status}`);
+      throw new GoTrueError(
+        data?.error_description || data?.msg || data?.message || data?.error || `HTTP ${res.status}`,
+        res.status,
+        typeof data?.error_code === 'string' ? data.error_code : undefined,
+      );
     }
     return data;
   }
@@ -144,25 +186,26 @@ export class Auth {
     return false; // confirmation email sent; user must confirm
   }
 
-  async sendMagicLink(email: string): Promise<void> {
-    const { base, anonKey } = await this.supa();
+  /**
+   * Email a one-time sign-in code. The same email carries a magic link; the PKCE
+   * verifier stored here lets that link finish through {@link handleCallback},
+   * while the code works anywhere (e.g. the email read on a phone) through
+   * {@link verifyEmailCode}.
+   */
+  async sendEmailCode(email: string): Promise<void> {
     const { verifier, challenge } = await this.generatePkce();
     await this.storePkce(verifier);
-    const url = `${base}/auth/v1/otp?redirect_to=${encodeURIComponent(AUTH_REDIRECT)}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', apikey: anonKey, Authorization: `Bearer ${anonKey}` },
-      body: JSON.stringify({ 
-        email, 
-        create_user: true,
-        code_challenge: challenge,
-        code_challenge_method: 's256'
-      }),
+    await this.gotrue(`otp?redirect_to=${encodeURIComponent(AUTH_REDIRECT)}`, {
+      email,
+      create_user: true,
+      code_challenge: challenge,
+      code_challenge_method: 's256',
     });
-    if (!res.ok) {
-      const d: any = await res.json().catch(() => ({}));
-      throw new Error(d?.msg || d?.error_description || `HTTP ${res.status}`);
-    }
+  }
+
+  /** Finish an emailed-code sign-in. */
+  async verifyEmailCode(email: string, code: string): Promise<void> {
+    await this.store(this.toSession(await this.gotrue('verify', { type: 'email', email, token: code })));
   }
 
   async signInWithGitHub(): Promise<void> {

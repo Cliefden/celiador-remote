@@ -9,6 +9,7 @@ import { resolveDaemonUrl } from './daemonUrl';
 import { registerGitReview, registerTaskCommands } from './gitReview';
 import { openRepos, Presence } from './presence';
 import { DaemonProxy } from './proxy';
+import { SignInPanel } from './signInForm';
 import { bucket, initTelemetry, signal } from './telemetry';
 import { RunTrust } from './trust';
 
@@ -159,43 +160,14 @@ function statusIcon(status: string): string {
 }
 
 async function signIn(auth: Auth): Promise<void> {
-  const method = await vscode.window.showQuickPick([
-    { label: '$(github) Continue with GitHub', id: 'github' },
-    { label: '$(mail) Email me a sign-in link', id: 'magic' },
-    { label: '$(key) Email and password', id: 'password' },
-  ], { title: 'Sign in to Celiador' });
-  if (!method) {return;}
-  try {
-    if (method.id === 'github') {
-      await auth.signInWithGitHub();
-      return;
-    }
-    const email = await vscode.window.showInputBox({ title: 'Your email', placeHolder: 'you@example.com', ignoreFocusOut: true, validateInput: (v) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim()) ? undefined : 'Enter an email address') });
-    if (!email) {return;}
-    if (method.id === 'magic') {
-      await auth.sendMagicLink(email.trim());
-      void vscode.window.showInformationMessage(`Check ${email.trim()} for a sign-in link.`);
-      return;
-    }
-    const password = await vscode.window.showInputBox({ title: 'Your password', password: true, ignoreFocusOut: true });
-    if (!password) {return;}
-    try {
-      await auth.signInWithPassword(email.trim(), password);
-    } catch (err) {
-      if (!/invalid|credentials/i.test(err instanceof Error ? err.message : '')) {throw err;}
-      const create = await vscode.window.showWarningMessage('No account with that password. Create one?', 'Create Account');
-      if (create !== 'Create Account') {return;}
-      const created = await auth.signUp(email.trim(), password);
-      if (!created) {
-        void vscode.window.showInformationMessage(`Check ${email.trim()} to confirm your account, then sign in again.`);
-        return;
-      }
-    }
-    signal({ type: 'celiador/signedIn', payload: { method: 'password' } });
-    void vscode.window.showInformationMessage(`Signed in to Celiador as ${email.trim()}.`);
-  } catch (err) {
-    void vscode.window.showErrorMessage(`Celiador sign-in failed: ${err instanceof Error ? err.message : String(err)}`);
+  const email = await auth.currentEmail();
+  if (email) {
+    const choice = await vscode.window.showInformationMessage(`You're already signed in to Celiador as ${email}.`, 'Sign Out');
+    if (choice === 'Sign Out') {void vscode.commands.executeCommand('celiadorRemote.signOut');}
+    return;
   }
+  // One form (email + password, emailed code, GitHub when offered) in its own tab.
+  SignInPanel.show(auth);
 }
 
 export function deactivate(): void {
